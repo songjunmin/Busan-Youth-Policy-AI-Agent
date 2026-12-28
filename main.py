@@ -26,9 +26,19 @@ SEEN_FILE = Path(__file__).parent / "data" / "seen.json"
 DATE = re.compile(r"\d{4}[-./]\d{1,2}[-./]\d{1,2}")
 MAX_SEEN = 1000      # 목록별로 기억할 최대 개수
 MAX_MESSAGE = 1900   # 디스코드 한 메시지 제한은 2000자
-RETRY_WAIT = 5       # 접속 실패 시 기다릴 시간(초)
+RETRY_WAIT = 5       # 접속 실패 시 기다릴 시간(초). 두 번째는 2배로 기다린다
 PAGE_WAIT = 2        # 페이지 사이에 쉬는 시간(초)
 TIMEOUT = (10, 20)   # 연결 10초, 응답 20초까지 기다린다
+
+
+# 신청 일정이 적히는 표현들. 예: "신청기간 : ...", "신청일시 : ...", "2027년은 2월부터 신청 가능"
+PERIOD = re.compile(
+    r"(?:신청|접수|모집)\s*(?:기간|일시)\s*[:：]?\s*.{5,60}"
+    r"|20\d\d년은.{2,40}?신청\s*가능"
+)
+# 연결 하나를 계속 써서 페이지마다 새로 접속하지 않게 한다.
+session = requests.Session()
+session.headers.update(HEADERS)
 
 
 # ---------- 1. 수집 ----------
@@ -36,13 +46,13 @@ def fetch(url):
     """페이지를 가져온다. 실패하면 최대 3번까지 시도한다."""
     for attempt in range(3):
         try:
-            res = requests.get(url, headers=HEADERS, timeout=TIMEOUT)
+            res = session.get(url, timeout=TIMEOUT)
             res.raise_for_status()
             return BeautifulSoup(res.content, "html.parser")
         except requests.RequestException:
             if attempt == 2:
                 raise
-            time.sleep(RETRY_WAIT)
+            time.sleep(RETRY_WAIT * (attempt + 1))
 
 
 def clean(text):
@@ -76,10 +86,10 @@ def parse_notices(soup):
 
 
 def parse_period(soup):
-    """정책 페이지에서 '신청기간' 뒤의 내용을 찾는다."""
+    """정책 페이지에서 신청 일정이 적힌 부분을 최대 3개까지 찾는다."""
     text = clean(soup.get_text(" "))
-    found = re.search(r"(?:신청|접수|모집)\s*기간\s*[:：]?\s*(.{5,60})", text)
-    return found.group(1).strip() if found else None
+    found = [m.group().strip() for m in PERIOD.finditer(text)]
+    return " / ".join(found[:3]) or None
 
 
 # ---------- 2. 비교 ----------
