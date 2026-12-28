@@ -27,6 +27,8 @@ DATE = re.compile(r"\d{4}[-./]\d{1,2}[-./]\d{1,2}")
 MAX_SEEN = 1000      # 목록별로 기억할 최대 개수
 MAX_MESSAGE = 1900   # 디스코드 한 메시지 제한은 2000자
 RETRY_WAIT = 5       # 접속 실패 시 기다릴 시간(초)
+PAGE_WAIT = 2        # 페이지 사이에 쉬는 시간(초)
+TIMEOUT = (10, 20)   # 연결 10초, 응답 20초까지 기다린다
 
 
 # ---------- 1. 수집 ----------
@@ -34,7 +36,7 @@ def fetch(url):
     """페이지를 가져온다. 실패하면 최대 3번까지 시도한다."""
     for attempt in range(3):
         try:
-            res = requests.get(url, headers=HEADERS, timeout=20)
+            res = requests.get(url, headers=HEADERS, timeout=TIMEOUT)
             res.raise_for_status()
             return BeautifulSoup(res.content, "html.parser")
         except requests.RequestException:
@@ -161,10 +163,23 @@ def main():
     seen = json.loads(SEEN_FILE.read_text("utf-8")) if SEEN_FILE.exists() else {}
     news, errors = [], []
 
-    check_list("청년지원 프로그램", PROGRAM_URL, parse_programs, seen, "programs", news, errors)
-    check_list("공지사항", NOTICE_URL, parse_notices, seen, "notices", news, errors)
+    jobs = [
+        ("청년지원 프로그램", lambda: check_list(
+            "청년지원 프로그램", PROGRAM_URL, parse_programs, seen, "programs", news, errors)),
+        ("공지사항", lambda: check_list(
+            "공지사항", NOTICE_URL, parse_notices, seen, "notices", news, errors)),
+    ]
     for name, url in WATCH_PAGES.items():
-        check_period(name, url, seen, news, errors)
+        jobs.append((name, lambda name=name, url=url: check_period(name, url, seen, news, errors)))
+
+    for number, (name, job) in enumerate(jobs, 1):
+        print(f"[{number}/{len(jobs)}] {name} 확인 중", flush=True)
+        job()
+        # 첫 페이지부터 접속이 안 되면 사이트 전체 문제로 보고 바로 멈춘다.
+        if number == 1 and errors and "접속 실패" in errors[0]:
+            errors[:] = ["청년G대에 접속하지 못해 이번 확인을 건너뛰었어요. 다음 실행 때 다시 확인할게요."]
+            break
+        time.sleep(PAGE_WAIT)
 
     print(f"새 소식 {len(news)}건, 확인 실패 {len(errors)}건")
     for error in errors:
