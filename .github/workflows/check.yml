@@ -2,9 +2,9 @@ name: check
 
 on:
   schedule:
-    # 시간은 UTC로 적는다 (한국 시간 - 9시간)
-    - cron: "0 0 * * *"   # 한국 시간 매일 오전 9시
-    - cron: "0 9 * * *"   # 한국 시간 매일 오후 6시
+    # 시간은 UTC로 적는다 (한국 시간 - 9시간). 예약이 몰리는 정각은 피한다
+    - cron: "37 23 * * *"  # 한국 시간 매일 오전 8시 37분
+    - cron: "37 8 * * *"   # 한국 시간 매일 오후 5시 37분
   workflow_dispatch:         # 버튼으로 직접 실행
 
 permissions:
@@ -18,8 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
