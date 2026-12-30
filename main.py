@@ -1,14 +1,17 @@
-"""2단계: 청년G대에서 새로 올라온 것과 바뀐 것만 골라 디스코드로 알린다."""
+"""부산 청년정책 알리미: 온통청년 API와 청년G대에서 내게 맞는 새 소식만 알린다."""
 import json
 import os
 import re
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
+
+from policy_api import DISTRICT, TITLE_EXCLUDE, PolicyError, check_policies
 
 BASE = "https://young.busan.go.kr"
 PROGRAM_URL = f"{BASE}/policySupport/list.nm?menuCd=12"
@@ -21,9 +24,10 @@ WATCH_PAGES = {
     "디딤돌카드+": f"{BASE}/index.nm?menuCd=31",
     "부산청년만원+문화패스": f"{BASE}/index.nm?menuCd=234",
 }
-HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; busan-youth-alert/0.2)"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; busan-youth-alert/0.3)"}
 SEEN_FILE = Path(__file__).parent / "data" / "seen.json"
 DATE = re.compile(r"\d{4}[-./]\d{1,2}[-./]\d{1,2}")
+KST = timezone(timedelta(hours=9))
 MAX_SEEN = 1000      # 목록별로 기억할 최대 개수
 MAX_MESSAGE = 1900   # 디스코드 한 메시지 제한은 2000자
 RETRY_WAIT = 5       # 접속 실패 시 기다릴 시간(초). 두 번째는 2배로 기다린다
@@ -97,6 +101,25 @@ def find_new(items, seen_keys):
     return [item for key, item in items.items() if key not in seen_keys]
 
 
+def my_district():
+    """MY_PROFILE에서 내 구 이름만 읽는다. 잘못됐으면 온통청년 쪽에서 알린다."""
+    try:
+        return json.loads(os.environ.get("MY_PROFILE", ""))["district"]
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def is_relevant(title, district):
+    """제목에 다른 구 이름이나 나와 관계없는 대상이 있으면 False"""
+    if TITLE_EXCLUDE.search(title):
+        return False
+    if not district or district in title:
+        return True
+    # '강서구'에는 '서구'가, '부산진구' 등에는 다른 이름이 섞일 수 있어 긴 이름부터 찾는다.
+    names = sorted(DISTRICT, key=len, reverse=True)
+    return not re.search("|".join(names), title)
+
+
 def remember(seen_keys, items):
     """새 글을 기억 목록 뒤에 붙이고, 너무 길면 오래된 것부터 지운다."""
     added = [key for key in items if key not in seen_keys]
@@ -116,7 +139,10 @@ def check_list(label, url, parser, seen, key, news, errors):
         first = next(iter(items.values()))["title"]
         news.append(f"📌 {label} {len(items)}건 기록 완료\n   예: {first[:80]}")
     else:
+        district = my_district()
         for item in find_new(items, seen[key]):
+            if not is_relevant(item["title"], district):
+                continue
             news.append(f"🆕 [{label}] {item['title'][:200]}\n<{item['url']}>")
     seen[key] = remember(seen.get(key, []), items)
 
@@ -147,7 +173,9 @@ def split_messages(lines):
         if current and len(current) + len(line) + 2 > MAX_MESSAGE:
             chunks.append(current)
             current = ""
-        current += ("\n\n" if current else "") + line
+        # 목록 줄(- )끼리는 붙이고, 나머지는 한 줄 띄운다.
+        gap = "\n" if line.startswith("- ") else "\n\n"
+        current += (gap if current else "") + line
     return chunks + [current] if current else chunks
 
 
@@ -173,25 +201,36 @@ def main():
     seen = json.loads(SEEN_FILE.read_text("utf-8")) if SEEN_FILE.exists() else {}
     news, errors = [], []
 
+    # 1) 온통청년 API: 전국·부산 정책을 내 조건으로 거른다.
+    try:
+        show_all = os.environ.get("SHOW_ALL") == "true"
+        news += check_policies(seen, datetime.now(KST).date(), show_all)
+    except PolicyError as e:
+        errors.append(f"온통청년: {e}")
+
+    # 2) 청년G대: 온통청년보다 먼저 올라올 수 있는 공지와 신청기간을 본다.
+    site_errors = []
     jobs = [
         ("청년지원 프로그램", lambda: check_list(
-            "청년지원 프로그램", PROGRAM_URL, parse_programs, seen, "programs", news, errors)),
+            "청년지원 프로그램", PROGRAM_URL, parse_programs, seen, "programs", news, site_errors)),
         ("공지사항", lambda: check_list(
-            "공지사항", NOTICE_URL, parse_notices, seen, "notices", news, errors)),
+            "공지사항", NOTICE_URL, parse_notices, seen, "notices", news, site_errors)),
     ]
     for name, url in WATCH_PAGES.items():
-        jobs.append((name, lambda name=name, url=url: check_period(name, url, seen, news, errors)))
+        jobs.append((name, lambda name=name, url=url: check_period(name, url, seen, news, site_errors)))
 
     for number, (name, job) in enumerate(jobs, 1):
         print(f"[{number}/{len(jobs)}] {name} 확인 중", flush=True)
         job()
         # 첫 페이지부터 접속이 안 되면 사이트 전체 문제로 보고 바로 멈춘다.
-        if number == 1 and errors and "접속 실패" in errors[0]:
-            errors[:] = ["청년G대에 접속하지 못해 이번 확인을 건너뛰었어요. 다음 실행 때 다시 확인할게요."]
+        if number == 1 and site_errors and "접속 실패" in site_errors[0]:
+            site_errors[:] = ["청년G대에 접속하지 못해 이번 확인을 건너뛰었어요. 다음 실행 때 다시 확인할게요."]
             break
         time.sleep(PAGE_WAIT)
+    errors += site_errors
 
-    print(f"새 소식 {len(news)}건, 확인 실패 {len(errors)}건")
+    # 공개 로그이므로 내게 맞는 정책이 무엇인지는 출력하지 않는다.
+    print(f"확인 실패 {len(errors)}건")
     for error in errors:
         print("-", error)
 
