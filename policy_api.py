@@ -8,6 +8,8 @@ from datetime import date, datetime
 
 import requests
 
+import ai_judge
+
 API_URL = "https://www.youthcenter.go.kr/go/ythip/getPlcy"
 DETAIL_URL = "https://www.youthcenter.go.kr/youthPolicy/ythPlcyTotalSearch/ythPlcyDetail/"
 PAGE_SIZE = 1000
@@ -40,7 +42,7 @@ TITLE_EXCLUDE = re.compile(
     r"|대학생|대학원|예술인|경계선|고립|은둔|가족돌봄|돌봄필요|자립준비|보호종료|장애인|북한이탈|다문화"
     r"|사업주|일자리도약장려금|사업장|우수\s*기업|기업\s*환경|모니터링"
     r"|전세피해|자살|고독사|퇴소청소년|신생아|직업계고|연구소|호남|어촌|농지|창작자")
-# 생활에 바로 도움이 되는 혜택. 제목에 이 말이 있는 것만 자세히 알린다.
+# AI가 판단하지 못했을 때 쓰는 예비 기준: 제목에 이 말이 있으면 혜택으로 본다.
 WANTED = re.compile(
     r"월세|주거비|보증료|이사비|패스|적금|저축|통장|자산형성|응시료|자격증|면접|정장|취업성공"
     r"|건강|심리상담|마음건강|검진|바우처|할인|교통비|생활비|식비|수당|지원금|장려금|축하금|정착금")
@@ -75,7 +77,9 @@ def load_profile():
             "birth_year": int(profile["birth_year"]),
             "district": DISTRICT[profile["district"]],
             "job": JOB[profile["job_status"]],
+            "job_name": profile["job_status"],
             "education": EDUCATION[profile["education"]],
+            "education_name": profile["education"],
             "major": MAJOR[profile["major"]],
             "married": bool(profile["married"]),
             "income": int(profile["annual_income_manwon"]),
@@ -218,7 +222,7 @@ def conditions(policy):
 
 
 def is_useful(policy, me):
-    """자세히 알릴 만한 혜택이면 True. 나머지는 건수만 알린다."""
+    """AI 대신 쓰는 예비 판단. 제목의 키워드로 혜택인지 정한다."""
     title = clean(policy.get("plcyNm"))
     if not WANTED.search(title) or UNWANTED.search(title) or may_overlap(policy, me):
         return False
@@ -240,10 +244,10 @@ def period_text(policy, today):
     return f"~ {end:%Y.%m.%d} (D-{(end - today).days})"
 
 
-def describe(policy, me, today, icon):
+def describe(policy, me, today, icon, reason=""):
     lines = [f"{icon} **{clean(policy['plcyNm'])[:100]}**",
              f"신청: {period_text(policy, today)} | {clean(policy.get('sprvsnInstCdNm'))[:40]}",
-             clean(policy.get("plcySprtCn"))[:150]]
+             f"👉 {reason}" if reason else clean(policy.get("plcySprtCn"))[:150]]
     if conditions(policy):
         lines.append(f"확인할 조건: {', '.join(conditions(policy))}")
     if may_overlap(policy, me):
@@ -251,11 +255,12 @@ def describe(policy, me, today, icon):
     return "\n".join(line for line in lines + [f"<{DETAIL_URL}{policy['plcyNo']}>"] if line)
 
 
-def describe_short(policy, me, today):
+def describe_short(policy, me, today, reason=""):
     mark = " ⚠️" if may_overlap(policy, me) else ""
     place = "[부산] " if is_busan_only(policy) else ""
-    return (f"- {place}[{clean(policy['plcyNm'])[:60].replace('[', '(').replace(']', ')')}]"
+    line = (f"- {place}[{clean(policy['plcyNm'])[:60].replace('[', '(').replace(']', ')')}]"
             f"(<{DETAIL_URL}{policy['plcyNo']}>) {period_text(policy, today)}{mark}")
+    return f"{line}\n  👉 {reason}" if reason else line
 
 
 def is_busan_only(policy):
@@ -275,14 +280,14 @@ def category(policy):
     return next((label for word, label in CATEGORIES if name.startswith(word)), "📌 기타")
 
 
-def group_lines(policies, me, today):
+def group_lines(policies, me, today, reasons):
     """분야별로 제목을 붙인 목록"""
     lines = []
     for label in dict.fromkeys([label for _, label in CATEGORIES] + ["📌 기타"]):
         group = [p for p in policies if category(p) == label]
         if group:
             lines.append(f"**{label} {len(group)}건**")
-            lines += [describe_short(p, me, today) for p in group]
+            lines += [describe_short(p, me, today, reasons.get(p["plcyNo"], "")) for p in group]
     return lines
 
 
@@ -308,18 +313,26 @@ def check_policies(seen, today, show_all=False, max_items=100):
     full_list = before is None or show_all
     if not full_list:
         mine = [p for p in mine if before.get(p["plcyNo"]) != fingerprint(p)]
-    useful = [p for p in mine if is_useful(p, me)]
+
+    # AI가 내용을 읽고 고른다. 판단하지 못한 정책만 제목 키워드로 정한다.
+    verdicts, ai_error = ai_judge.judge(mine, me) if mine else ({}, None)
+    useful = [p for p in mine if (verdicts[p["plcyNo"]][0] if p["plcyNo"] in verdicts
+                                  else is_useful(p, me))]
+    reasons = {no: clean(reason) for no, (_, reason) in verdicts.items()}
     others = len(mine) - len(useful)
 
     if full_list:
         lines = [f"📋 **살펴볼 만한 혜택 {len(useful)}건**\n실제 자격은 공고에서 확인하세요."]
-        lines += group_lines(useful[:max_items], me, today)
+        lines += group_lines(useful[:max_items], me, today, reasons)
     else:
-        lines = [describe(p, me, today, "🔔 신청기간 변경:" if p["plcyNo"] in before else "🆕")
+        lines = [describe(p, me, today, "🔔 신청기간 변경:" if p["plcyNo"] in before else "🆕",
+                          reasons.get(p["plcyNo"], ""))
                  for p in useful[:max_items]]
     if len(useful) > max_items:
         lines.append(f"…외 {len(useful) - max_items}건")
     # 조용히 버리지 않고 몇 건을 뺐는지 알린다. 새 혜택이 있을 때만 덧붙인다.
     if others and lines:
-        lines.append(f"대출·임대주택·교육·인턴·싸피 중복 가능 등 {others}건은 뺐어요.")
+        lines.append(f"대출·임대주택·교육·인턴처럼 해당하지 않는 {others}건은 뺐어요.")
+    if ai_error:
+        lines.append(f"ℹ️ AI 판단을 못 한 정책은 제목으로 골랐어요. ({ai_error})")
     return lines

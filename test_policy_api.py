@@ -5,6 +5,7 @@ import unittest
 from datetime import date
 from unittest.mock import patch
 
+import ai_judge
 import main
 import policy_api as api
 
@@ -30,6 +31,8 @@ class FilterTest(unittest.TestCase):
         patch.dict(os.environ, {"MY_PROFILE": json.dumps(PROFILE), "YOUTH_API_KEY": "k"}).start()
         self.addCleanup(patch.stopall)
         self.me = api.load_profile()
+        # 테스트에서는 실제 Claude를 부르지 않고 키워드 방식으로 판단하게 한다.
+        self.ai = patch.object(ai_judge, "judge", return_value=({}, None)).start()
 
     def check(self, expected, **changes):
         self.assertEqual(api.matches(policy(**changes), self.me, TODAY), expected, changes)
@@ -115,6 +118,22 @@ class FilterTest(unittest.TestCase):
             self.assertEqual(api.is_useful(policy(plcyNm=title), self.me), expected, title)
         worker = {**self.me, "job": api.JOB["재직"]}
         self.assertTrue(api.is_useful(policy(plcyNm="부산 청년 중개보수 및 이사비 지원"), worker))
+
+    def test_ai_verdict_comes_first(self):
+        movie = policy(plcyNo="1", plcyNm="청년 문화생활 프로젝트")
+        rent = policy(plcyNo="2", plcyNm="청년 월세 지원")
+        self.ai.return_value = ({"1": (True, "영화 관람권 2장"), "2": (False, "신혼부부용")}, None)
+        with patch.object(api, "fetch_policies", return_value={"1": movie, "2": rent}):
+            text = "\n".join(api.check_policies({"policies": {}}, TODAY))
+        self.assertIn("👉 영화 관람권 2장", text)
+        self.assertNotIn("청년 월세 지원", text)
+
+    def test_ai_failure_falls_back_to_title(self):
+        self.ai.return_value = ({}, "Claude 사용 한도에 도달함")
+        with patch.object(api, "fetch_policies", return_value={"1": policy(plcyNm="청년 월세 지원")}):
+            text = "\n".join(api.check_policies({"policies": {}}, TODAY))
+        self.assertIn("청년 월세 지원", text)
+        self.assertIn("Claude 사용 한도에 도달함", text)
 
     def test_incomplete_download_fails(self):
         with patch.object(api, "fetch_page", return_value=([policy()], 100)):
