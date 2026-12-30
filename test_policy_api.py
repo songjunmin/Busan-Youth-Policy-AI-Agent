@@ -74,6 +74,9 @@ class FilterTest(unittest.TestCase):
         self.check(True, sbizCd="0014009")
         self.check(False, plcyNm="신혼부부 전세자금")
         self.check(False, plcyNm="대학생 천원의 아침밥 지원 확대")
+        self.check(False, plcyNm="신생아 특례 구입·전세대출")
+        self.check(True, plcyNm="부산 청년 맞춤형 임대주택(매입임대)")
+        self.check(True, plcyNm="모두의 AI 경진대회")
         self.check(False, lclsfNm="참여･기반")
 
     def test_overlap_is_marked_not_removed(self):
