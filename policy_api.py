@@ -31,11 +31,20 @@ MARRIED, SINGLE = "0055001", "0055002"
 ANY_CODES = {"0013010", "0049010", "0011009", "0055003", "0014010"}
 ETC_CODES = {"0013009", "0049009", "0011008", "0014008", "0014009"}
 
+# 주관기관이 다른 시·도청이면 뺀다. '서울대학교'처럼 이름에 지역이 든 기관은 빼지 않는다.
 OTHER_REGIONS = re.compile(
-    r"서울|대구|인천|광주|대전|울산|세종|경기|강원|충청|충북|충남|전라|전북|전남|경상|경북|경남|제주")
+    r"^(?:서울|대구|인천|광주|대전|울산|세종|경기|강원|충청|전라|전북|전남|경상|제주)\S*?(?:시|도)(?:\s|$)")
 # 코드로는 걸러지지 않는 대상을 제목으로 거른다.
 TITLE_EXCLUDE = re.compile(
-    r"신혼|임산부|출산|난임|다자녀|한부모|영농|귀농|농업인|어업인|재직자|근로자|고등학생|창업")
+    r"신혼|임산부|출산|난임|다자녀|한부모|영농|귀농|농업인|어업인|재직자|근로자|고등학생|창업"
+    r"|대학생|대학원|예술인|경계선|고립|은둔|가족돌봄|돌봄필요|자립준비|보호종료|장애인|북한이탈|다문화"
+    r"|사업주|일자리도약장려금")
+# 혜택이 아니라 정부가 하는 일을 적은 제목. 신청 방법이 없을 때만 뺀다.
+ADMIN_TITLE = re.compile(
+    r"(?:추진|확대|강화|조성|근절|구축|개선|활성화|완화|설치|적용|점검|실시|개발|운영|정비|마련)(?:\s*사업)?$")
+# 목록에서 보여줄 분야 순서
+CATEGORIES = [("주거", "🏠 주거"), ("금융", "💰 금융·복지·문화"), ("복지", "💰 금융·복지·문화"),
+              ("일자리", "💼 일자리"), ("교육", "📚 교육")]
 # 싸피 지원금과 겹칠 수 있는 말
 OVERLAP = re.compile(
     r"구직\s*활동|구직촉진|국민취업지원|훈련\s*(?:장려금|수당|비)|참여\s*수당|청년수당"
@@ -149,7 +158,7 @@ def matches(policy, me, today):
     # 지역: 내 구가 들어 있어야 한다. 전국·부산 전체 정책에는 내 구도 들어 있다.
     if me["district"] not in codes(policy, "zipCd"):
         return False
-    if OTHER_REGIONS.search(str(policy.get("rgtrHghrkInstCdNm") or "")):
+    if OTHER_REGIONS.search(clean(policy.get("sprvsnInstCdNm"))):
         return False
 
     # 나이: 생일을 모르므로 만 나이 두 가지 중 하나만 맞아도 통과시킨다.
@@ -176,7 +185,11 @@ def matches(policy, me, today):
     # 위원회, 행사, 청년공간 운영처럼 신청해서 받는 혜택이 아닌 분야는 뺀다.
     if str(policy.get("lclsfNm") or "").startswith("참여"):
         return False
-    return not TITLE_EXCLUDE.search(str(policy.get("plcyNm") or ""))
+    title = clean(policy.get("plcyNm"))
+    can_apply = clean(policy.get("plcyAplyMthdCn")) or clean(policy.get("aplyUrlAddr"))
+    if ADMIN_TITLE.search(title) and not can_apply:
+        return False
+    return not TITLE_EXCLUDE.search(title)
 
 
 def warnings(policy, me):
@@ -217,15 +230,37 @@ def describe(policy, me, today, icon):
 
 def describe_short(policy, me, today):
     mark = " ⚠️" if warnings(policy, me) else ""
-    return (f"- [{clean(policy['plcyNm'])[:60].replace('[', '(').replace(']', ')')}]"
+    place = "[부산] " if is_busan_only(policy) else ""
+    return (f"- {place}[{clean(policy['plcyNm'])[:60].replace('[', '(').replace(']', ')')}]"
             f"(<{DETAIL_URL}{policy['plcyNo']}>) {period_text(policy, today)}{mark}")
 
 
+def is_busan_only(policy):
+    """부산 시군구 코드(26으로 시작)만 적힌 정책"""
+    region = codes(policy, "zipCd")
+    return bool(region) and all(c.startswith("26") for c in region)
+
+
 def sort_key(policy, today):
-    """부산 정책을 먼저, 그다음 마감이 빠른 순서"""
-    local = "부산" in str(policy.get("rgtrHghrkInstCdNm") or "")
+    """부산 전용 정책을 먼저, 그다음 마감이 빠른 순서"""
     period = current_period(policy, today)
-    return not local, period[1] if period else date.max
+    return not is_busan_only(policy), period[1] if period else date.max
+
+
+def category(policy):
+    name = str(policy.get("lclsfNm") or "")
+    return next((label for word, label in CATEGORIES if name.startswith(word)), "📌 기타")
+
+
+def group_lines(policies, me, today):
+    """분야별로 제목을 붙인 목록"""
+    lines = []
+    for label in dict.fromkeys([label for _, label in CATEGORIES] + ["📌 기타"]):
+        group = [p for p in policies if category(p) == label]
+        if group:
+            lines.append(f"**{label} {len(group)}건**")
+            lines += [describe_short(p, me, today) for p in group]
+    return lines
 
 
 # ---------- 새 정책 찾기 ----------
@@ -235,7 +270,7 @@ def fingerprint(policy):
     return hashlib.sha256(text.encode()).hexdigest()[:8]
 
 
-def check_policies(seen, today, show_all=False, max_items=40):
+def check_policies(seen, today, show_all=False, max_items=100):
     """알릴 문장 목록을 돌려주고 seen을 갱신한다."""
     me = load_profile()
     policies = fetch_policies()
@@ -248,8 +283,8 @@ def check_policies(seen, today, show_all=False, max_items=40):
     mine = sorted((p for p in policies.values() if matches(p, me, today)),
                   key=lambda p: sort_key(p, today))
     if before is None or show_all:
-        lines = [f"📋 **지금 조건에 맞는 정책 {len(mine)}건** (부산 먼저, 마감 빠른 순)"]
-        lines += [describe_short(p, me, today) for p in mine[:max_items]]
+        lines = [f"📋 **지금 조건에 맞는 정책 {len(mine)}건** \n⚠️ = 싸피 중복이나 추가 조건 확인 필요"]
+        lines += group_lines(mine[:max_items], me, today)
     else:
         changed = [p for p in mine if before.get(p["plcyNo"]) != fingerprint(p)]
         lines = [describe(p, me, today, "🔔 신청기간 변경:" if p["plcyNo"] in before else "🆕")

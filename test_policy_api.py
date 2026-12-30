@@ -20,7 +20,7 @@ def policy(**changes):
         "aplyYmd": "20261201 ~ 20270131", "zipCd": "26350,26440", "sprtTrgtAgeLmtYn": "N",
         "sprtTrgtMinAge": "18", "sprtTrgtMaxAge": "39", "jobCd": "0013010",
         "schoolCd": "0049010", "plcyMajorCd": "0011009", "mrgSttsCd": "0055003",
-        "sbizCd": "0014010", "earnCndSeCd": "0043001", "rgtrHghrkInstCdNm": "부산광역시",
+        "sbizCd": "0014010", "earnCndSeCd": "0043001", "sprvsnInstCdNm": "부산광역시", "aplyUrlAddr": "https://example.com",
     }
     return {**base, **changes}
 
@@ -44,8 +44,20 @@ class FilterTest(unittest.TestCase):
 
     def test_region(self):
         self.check(False, zipCd="26440")
-        self.check(False, rgtrHghrkInstCdNm="경상남도")
-        self.check(True, rgtrHghrkInstCdNm="국토교통부")
+        self.check(False, sprvsnInstCdNm="경상남도")
+        self.check(False, sprvsnInstCdNm="서울특별시 마포구")
+        self.check(False, sprvsnInstCdNm="전북특별자치도")
+        self.check(True, sprvsnInstCdNm="국토교통부")
+        self.check(True, sprvsnInstCdNm="서울대학교병원")
+
+    def test_administrative_task(self):
+        self.check(False, plcyNm="공공기관 채용비위 근절 추진", aplyUrlAddr="")
+        self.check(True, plcyNm="햇살론유스 운영", aplyUrlAddr="", plcyAplyMthdCn="앱에서 신청")
+        self.check(True, plcyNm="K-패스", aplyUrlAddr="")
+
+    def test_busan_first(self):
+        busan, nation = policy(zipCd="26350,26440"), policy(zipCd="11110,26350")
+        self.assertLess(api.sort_key(busan, TODAY), api.sort_key(nation, TODAY))
 
     def test_age(self):
         self.check(False, sprtTrgtMaxAge="24")
@@ -61,6 +73,7 @@ class FilterTest(unittest.TestCase):
         self.check(False, sbizCd="0014005")
         self.check(True, sbizCd="0014009")
         self.check(False, plcyNm="신혼부부 전세자금")
+        self.check(False, plcyNm="대학생 천원의 아침밥 지원 확대")
         self.check(False, lclsfNm="참여･기반")
 
     def test_overlap_is_marked_not_removed(self):
@@ -74,7 +87,7 @@ class FilterTest(unittest.TestCase):
         with patch.object(api, "fetch_policies", return_value=first):
             self.assertIn("3건", api.check_policies(seen, TODAY)[0])
             self.assertEqual(api.check_policies(seen, TODAY), [])
-            self.assertEqual(len(api.check_policies(seen, TODAY, show_all=True)), 4)
+            self.assertEqual(len(api.check_policies(seen, TODAY, show_all=True)), 5)
         second = {**first, "1": policy(plcyNo="1", aplyYmd="20270201 ~ 20270228"),
                   "9": policy(plcyNo="9"), "8": policy(plcyNo="8", zipCd="26440")}
         with patch.object(api, "fetch_policies", return_value=second):
