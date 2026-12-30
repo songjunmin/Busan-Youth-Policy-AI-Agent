@@ -1,0 +1,21 @@
+name: api-test
+
+on:
+  workflow_dispatch:   # 버튼으로만 실행
+
+permissions:
+  contents: read
+
+jobs:
+  api-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python api_test.py
+        env:
+          YOUTH_API_KEY: ${{ secrets.YOUTH_API_KEY }}
