@@ -16,7 +16,7 @@ PROFILE = {"birth_year": 2000, "district": "해운대구", "education": "대학 
 
 def policy(**changes):
     base = {
-        "plcyNo": "1", "plcyNm": "청년 지원", "lclsfNm": "주거", "aplyPrdSeCd": "0057001",
+        "plcyNo": "1", "plcyNm": "청년 월세 지원", "lclsfNm": "주거", "aplyPrdSeCd": "0057001",
         "aplyYmd": "20261201 ~ 20270131", "zipCd": "26350,26440", "sprtTrgtAgeLmtYn": "N",
         "sprtTrgtMinAge": "18", "sprtTrgtMaxAge": "39", "jobCd": "0013010",
         "schoolCd": "0049010", "plcyMajorCd": "0011009", "mrgSttsCd": "0055003",
@@ -82,7 +82,14 @@ class FilterTest(unittest.TestCase):
     def test_overlap_is_marked_not_removed(self):
         item = policy(plcySprtCn="구직활동비 월 30만원")
         self.assertTrue(api.matches(item, self.me, TODAY))
-        self.assertIn("싸피와 중복 가능한지 확인", api.warnings(item, self.me))
+        self.assertTrue(api.may_overlap(item, self.me))
+        self.assertIn("⚠️", api.describe(item, self.me, TODAY, "🆕"))
+
+    def test_common_conditions_are_not_warnings(self):
+        item = policy(plcyNm="청년 주택드림 디딤돌 대출", earnCndSeCd="0043003", sbizCd="0014009")
+        self.assertFalse(api.may_overlap(item, self.me))
+        self.assertNotIn("⚠️", api.describe_short(item, self.me, TODAY))
+        self.assertIn("확인할 조건: 소득, 추가 자격", api.describe(item, self.me, TODAY, "🆕"))
 
     def test_new_and_changed(self):
         first = {str(i): policy(plcyNo=str(i)) for i in range(3)}
@@ -97,6 +104,17 @@ class FilterTest(unittest.TestCase):
             news = "\n".join(api.check_policies(seen, TODAY))
         self.assertEqual((news.count("🆕"), news.count("🔔")), (1, 1))
         self.assertIn("8", seen["policies"])  # 해당 없는 정책도 기록한다
+
+    def test_only_useful_benefits(self):
+        for title, expected in {
+            "청년월세 지원": True, "청년문화패스": True, "청년미래적금": True, "K-패스": True,
+            "청년 국가기술자격 응시료 지원 사업": True, "부산 면접정장 대여서비스(드림옷장)": True,
+            "주거안정월세대출": False, "바이오전문인력양성": False, "청년도전지원사업": False,
+            "부산 청년 중개보수 및 이사비 지원": False, "공공기관 청년인턴 운영": False,
+        }.items():
+            self.assertEqual(api.is_useful(policy(plcyNm=title), self.me), expected, title)
+        worker = {**self.me, "job": api.JOB["재직"]}
+        self.assertTrue(api.is_useful(policy(plcyNm="부산 청년 중개보수 및 이사비 지원"), worker))
 
     def test_incomplete_download_fails(self):
         with patch.object(api, "fetch_page", return_value=([policy()], 100)):

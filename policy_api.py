@@ -40,16 +40,24 @@ TITLE_EXCLUDE = re.compile(
     r"|대학생|대학원|예술인|경계선|고립|은둔|가족돌봄|돌봄필요|자립준비|보호종료|장애인|북한이탈|다문화"
     r"|사업주|일자리도약장려금|사업장|우수\s*기업|기업\s*환경|모니터링"
     r"|전세피해|자살|고독사|퇴소청소년|신생아|직업계고|연구소|호남|어촌|농지|창작자")
+# 생활에 바로 도움이 되는 혜택. 제목에 이 말이 있는 것만 자세히 알린다.
+WANTED = re.compile(
+    r"월세|주거비|보증료|이사비|패스|적금|저축|통장|자산형성|응시료|자격증|면접|정장|취업성공"
+    r"|건강|심리상담|마음건강|검진|바우처|할인|교통비|생활비|식비|수당|지원금|장려금|축하금|정착금")
+# 위 말이 있어도 빼는 것: 빚, 공공임대 입주자용, 부산 밖에 사는 사람용
+UNWANTED = re.compile(r"대출|융자|임대주택|평생함께|생활인구")
+# 소득이 있어야 받을 수 있는 것. 취업하면(job_status를 바꾸면) 다시 알린다.
+WORKERS_ONLY = re.compile(r"이사비|기쁨두배|청약통장")
 # 혜택이 아니라 정부가 하는 일을 적은 제목. 신청 방법이 없을 때만 뺀다.
 ADMIN_TITLE = re.compile(
     r"(?:추진|확대|강화|조성|근절|구축|개선|활성화|완화|설치|적용|점검|실시|개발|운영|정비|마련)(?:\s*사업)?$")
 # 목록에서 보여줄 분야 순서
 CATEGORIES = [("주거", "🏠 주거"), ("금융", "💰 금융·복지·문화"), ("복지", "💰 금융·복지·문화"),
               ("일자리", "💼 일자리"), ("교육", "📚 교육")]
-# 싸피 지원금과 겹칠 수 있는 말
+# 싸피 지원금이나 교육과 겹칠 수 있는 말. '디딤돌 대출'은 관계없으므로 카드만 찾는다.
 OVERLAP = re.compile(
-    r"구직\s*활동|구직촉진|국민취업지원|훈련\s*(?:장려금|수당|비)|참여\s*수당|청년수당"
-    r"|직업\s*훈련|도전지원|디딤돌|부트캠프|K-?디지털|일경험")
+    r"구직\s*활동\s*(?:비|지원금)|구직촉진\s*수당|국민취업지원|훈련\s*(?:장려금|수당)|참여\s*수당|청년수당"
+    r"|직업\s*훈련|도전지원|디딤돌\s*카드|부트캠프|K-?디지털")
 
 
 class PolicyError(Exception):
@@ -193,17 +201,28 @@ def matches(policy, me, today):
     return not TITLE_EXCLUDE.search(title)
 
 
-def warnings(policy, me):
+def may_overlap(policy, me):
+    """싸피와 동시에 받을 수 없을지도 모르는 정책이면 True"""
+    text = f"{policy.get('plcyNm') or ''} {policy.get('plcySprtCn') or ''}"
+    return me["training"] and bool(OVERLAP.search(text))
+
+
+def conditions(policy):
+    """공고에서 따로 확인할 조건. 흔해서 경고가 아니라 참고로만 보여준다."""
     notes = []
-    text = " ".join(str(policy.get(f) or "") for f in
-                    ("plcyNm", "plcyExplnCn", "plcySprtCn", "addAplyQlfcCndCn", "ptcpPrpTrgtCn"))
-    if me["training"] and OVERLAP.search(text):
-        notes.append("싸피와 중복 가능한지 확인")
     if policy.get("earnCndSeCd") in ("0043002", "0043003"):
-        notes.append("소득 조건 확인")
+        notes.append("소득")
     if any(codes(policy, f) & ETC_CODES for f in ("jobCd", "schoolCd", "plcyMajorCd", "sbizCd")):
-        notes.append("추가 자격 확인")
+        notes.append("추가 자격")
     return notes
+
+
+def is_useful(policy, me):
+    """자세히 알릴 만한 혜택이면 True. 나머지는 건수만 알린다."""
+    title = clean(policy.get("plcyNm"))
+    if not WANTED.search(title) or UNWANTED.search(title) or may_overlap(policy, me):
+        return False
+    return me["job"] == JOB["재직"] or not WORKERS_ONLY.search(title)
 
 
 # ---------- 알림 문장 ----------
@@ -225,12 +244,15 @@ def describe(policy, me, today, icon):
     lines = [f"{icon} **{clean(policy['plcyNm'])[:100]}**",
              f"신청: {period_text(policy, today)} | {clean(policy.get('sprvsnInstCdNm'))[:40]}",
              clean(policy.get("plcySprtCn"))[:150]]
-    lines += [f"⚠️ {note}" for note in warnings(policy, me)]
+    if conditions(policy):
+        lines.append(f"확인할 조건: {', '.join(conditions(policy))}")
+    if may_overlap(policy, me):
+        lines.append("⚠️ 싸피와 중복 가능한지 확인")
     return "\n".join(line for line in lines + [f"<{DETAIL_URL}{policy['plcyNo']}>"] if line)
 
 
 def describe_short(policy, me, today):
-    mark = " ⚠️" if warnings(policy, me) else ""
+    mark = " ⚠️" if may_overlap(policy, me) else ""
     place = "[부산] " if is_busan_only(policy) else ""
     return (f"- {place}[{clean(policy['plcyNm'])[:60].replace('[', '(').replace(']', ')')}]"
             f"(<{DETAIL_URL}{policy['plcyNo']}>) {period_text(policy, today)}{mark}")
@@ -283,14 +305,21 @@ def check_policies(seen, today, show_all=False, max_items=100):
 
     mine = sorted((p for p in policies.values() if matches(p, me, today)),
                   key=lambda p: sort_key(p, today))
-    if before is None or show_all:
-        lines = [f"📋 **지금 조건에 맞는 정책 {len(mine)}건** \n⚠️ = 싸피 중복이나 추가 조건 확인 필요"]
-        lines += group_lines(mine[:max_items], me, today)
+    full_list = before is None or show_all
+    if not full_list:
+        mine = [p for p in mine if before.get(p["plcyNo"]) != fingerprint(p)]
+    useful = [p for p in mine if is_useful(p, me)]
+    others = len(mine) - len(useful)
+
+    if full_list:
+        lines = [f"📋 **살펴볼 만한 혜택 {len(useful)}건**\n실제 자격은 공고에서 확인하세요."]
+        lines += group_lines(useful[:max_items], me, today)
     else:
-        changed = [p for p in mine if before.get(p["plcyNo"]) != fingerprint(p)]
         lines = [describe(p, me, today, "🔔 신청기간 변경:" if p["plcyNo"] in before else "🆕")
-                 for p in changed[:max_items]]
-        mine = changed
-    if len(mine) > max_items:
-        lines.append(f"…외 {len(mine) - max_items}건은 온통청년에서 확인하세요.")
+                 for p in useful[:max_items]]
+    if len(useful) > max_items:
+        lines.append(f"…외 {len(useful) - max_items}건")
+    # 조용히 버리지 않고 몇 건을 뺐는지 알린다. 새 혜택이 있을 때만 덧붙인다.
+    if others and lines:
+        lines.append(f"대출·임대주택·교육·인턴·싸피 중복 가능 등 {others}건은 뺐어요.")
     return lines
