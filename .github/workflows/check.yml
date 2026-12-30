@@ -21,18 +21,20 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
+      - run: npm install -g @anthropic-ai/claude-code@2.1.358
       - run: python main.py
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
           YOUTH_API_KEY: ${{ secrets.YOUTH_API_KEY }}
           MY_PROFILE: ${{ secrets.MY_PROFILE }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           SHOW_ALL: ${{ inputs.show_all }}
       - name: 확인 기록 저장
         run: |
